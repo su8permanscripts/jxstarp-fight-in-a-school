@@ -1,0 +1,569 @@
+local Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
+local Window = Rayfield:CreateWindow({
+    Name = "Jxstrap | FIAS",
+    LoadingTitle = "Jxstrap for FIAS",
+    LoadingSubtitle = "Combat Script - Works on FIAS & Modded",
+    ConfigurationSaving = {
+        Enabled = true,
+        FolderName = "JxstrapFIAS",
+        FileName = "CombatSettings"
+    }
+})
+
+local CombatTab = Window:CreateTab("Combat", 4483362458)
+local MovementTab = Window:CreateTab("Movement", 4483362458)
+local VisualsTab = Window:CreateTab("Visuals", 4483362458)
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local LocalPlayer = Players.LocalPlayer
+
+-- Variables
+local hitboxEnabled = false
+local hitboxRange = 5
+local showHitbox = false
+local hitboxColor = Color3.fromRGB(255, 0, 0)
+local fillHitbox = true
+local outlineHitbox = true
+local originalProperties = {}
+local highlights = {}
+local hitboxConnection = nil
+
+local autoHitEnabled = false
+local fistAimbotEnabled = false
+local targetUsername = ""
+
+local autoWeaveEnabled = false
+local weaveDetectRange = 15
+local weavePower = 30
+local lastWeaveTime = 0
+
+-- Movement Variables
+local wsEnabled = false
+local wsValue = 50
+local wsConnection = nil
+local jpEnabled = false
+local jpValue = 100
+local noclipEnabled = false
+local noclipConnection = nil
+
+-- Visuals Variables (NEW)
+local fovEnabled = false
+local fovValue = 70
+local fovConnection = nil
+
+-- Targeted hitbox parts (R15 - optimized for FIAS)
+local targetHitboxParts = {
+    "Head", "UpperTorso", "LowerTorso", "HumanoidRootPart",
+    "LeftUpperArm", "LeftLowerArm", "LeftHand",
+    "RightUpperArm", "RightLowerArm", "RightHand",
+    "LeftUpperLeg", "LeftLowerLeg", "LeftFoot",
+    "RightUpperLeg", "RightLowerLeg", "RightFoot"
+}
+
+-- Helper: Find local fist tool
+local function getFistTool()
+    local backpack = LocalPlayer.Backpack
+    local character = LocalPlayer.Character
+    if not character then return nil end
+    for _, item in ipairs(backpack:GetChildren()) do
+        if item:IsA("Tool") and (item.Name:lower():find("fist") or item.Name:lower():find("punch") or item.Name:lower():find("glove") or item.Name:lower():find("hand")) then
+            return item
+        end
+    end
+    for _, item in ipairs(character:GetChildren()) do
+        if item:IsA("Tool") and (item.Name:lower():find("fist") or item.Name:lower():find("punch") or item.Name:lower():find("glove") or item.Name:lower():find("hand")) then
+            return item
+        end
+    end
+    return nil
+end
+
+-- Helper: Find OTHER player's fist tool (for detection)
+local function getOtherFistTool(player)
+    if not player or not player.Character then return nil end
+    local char = player.Character
+    for _, item in ipairs(char:GetChildren()) do
+        if item:IsA("Tool") and (item.Name:lower():find("fist") or item.Name:lower():find("punch") or item.Name:lower():find("glove") or item.Name:lower():find("hand")) then
+            return item
+        end
+    end
+    return nil
+end
+
+local function equipAndPunch()
+    local tool = getFistTool()
+    if tool then
+        if tool.Parent ~= LocalPlayer.Character then
+            tool.Parent = LocalPlayer.Character
+        end
+        tool:Activate()
+    end
+end
+
+-- Cleanup Highlights
+local function cleanupHighlights()
+    for _, hl in pairs(highlights) do
+        if hl and hl.Parent then hl:Destroy() end
+    end
+    highlights = {}
+end
+
+-- FIXED Hitbox Updater (targeted parts only + always invisible expansion)
+local function updateHitboxes()
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and player.Character then
+            local char = player.Character
+            
+            for _, part in ipairs(char:GetChildren()) do
+                if part:IsA("BasePart") and table.find(targetHitboxParts, part.Name) then
+                    if not originalProperties[part] then
+                        originalProperties[part] = {
+                            Size = part.Size,
+                            Transparency = part.Transparency,
+                            Color = part.Color,
+                            CanCollide = part.CanCollide,
+                            Massless = part.Massless,
+                            Material = part.Material
+                        }
+                    end
+                    
+                    if hitboxEnabled then
+                        part.Size = Vector3.new(hitboxRange, hitboxRange, hitboxRange)
+                        part.Transparency = 1
+                        part.Color = hitboxColor
+                        part.CanCollide = false
+                        part.Massless = true
+                    else
+                        if originalProperties[part] then
+                            local orig = originalProperties[part]
+                            part.Size = orig.Size
+                            part.Transparency = orig.Transparency
+                            part.Color = orig.Color
+                            part.CanCollide = orig.CanCollide
+                            part.Massless = orig.Massless
+                            part.Material = orig.Material
+                        end
+                    end
+                end
+            end
+            
+            -- Highlight (clean visual only when toggled)
+            if hitboxEnabled and showHitbox then
+                if not highlights[player] or not highlights[player].Parent then
+                    local hl = Instance.new("Highlight")
+                    hl.Adornee = char
+                    hl.Parent = char
+                    hl.FillColor = hitboxColor
+                    hl.OutlineColor = hitboxColor
+                    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                    highlights[player] = hl
+                end
+                local hl = highlights[player]
+                hl.FillTransparency = fillHitbox and 0.4 or 1
+                hl.OutlineTransparency = outlineHitbox and 0 or 1
+            else
+                if highlights[player] then
+                    highlights[player]:Destroy()
+                    highlights[player] = nil
+                end
+            end
+        end
+    end
+end
+
+-- Hitbox Expander Toggle
+CombatTab:CreateToggle({
+    Name = "Hitbox Expander",
+    CurrentValue = false,
+    Flag = "HitboxExpander",
+    Callback = function(Value)
+        hitboxEnabled = Value
+        if Value then
+            if not hitboxConnection then
+                hitboxConnection = RunService.Heartbeat:Connect(updateHitboxes)
+            end
+        else
+            if hitboxConnection then
+                hitboxConnection:Disconnect()
+                hitboxConnection = nil
+            end
+            cleanupHighlights()
+            originalProperties = {}
+            updateHitboxes()
+        end
+    end,
+})
+
+-- UPDATED: Hitbox Range now 1-100
+CombatTab:CreateSlider({
+    Name = "Hitbox Range (1-100)",
+    Range = {1, 100},
+    Increment = 0.1,
+    CurrentValue = 5,
+    Flag = "HitboxRange",
+    Callback = function(Value)
+        hitboxRange = Value
+    end,
+})
+
+-- Show Hitbox Toggle
+CombatTab:CreateToggle({
+    Name = "Show Hitbox",
+    CurrentValue = false,
+    Flag = "ShowHitbox",
+    Callback = function(Value)
+        showHitbox = Value
+    end,
+})
+
+-- Fill Hitbox Toggle
+CombatTab:CreateToggle({
+    Name = "Fill Hitbox",
+    CurrentValue = true,
+    Flag = "FillHitbox",
+    Callback = function(Value)
+        fillHitbox = Value
+    end,
+})
+
+-- Hitbox Outline Toggle
+CombatTab:CreateToggle({
+    Name = "Hitbox Outline",
+    CurrentValue = true,
+    Flag = "HitboxOutline",
+    Callback = function(Value)
+        outlineHitbox = Value
+    end,
+})
+
+-- Color Picker
+CombatTab:CreateColorPicker({
+    Name = "Hitbox Color",
+    Color = Color3.fromRGB(255, 0, 0),
+    Flag = "HitboxColor",
+    Callback = function(Value)
+        hitboxColor = Value
+    end,
+})
+
+CombatTab:CreateSection("Hitting")
+
+-- Auto Hit Toggle
+CombatTab:CreateToggle({
+    Name = "Auto Hit",
+    CurrentValue = false,
+    Flag = "AutoHit",
+    Callback = function(Value)
+        autoHitEnabled = Value
+        if Value then
+            spawn(function()
+                while autoHitEnabled do
+                    equipAndPunch()
+                    task.wait(0.18)
+                end
+            end)
+        end
+    end,
+})
+
+-- Fist Aimbot Input
+CombatTab:CreateInput({
+    Name = "Target Username for Fist Aimbot",
+    PlaceholderText = "Enter exact username...",
+    RemoveTextOnFocus = false,
+    Flag = "TargetUsername",
+    Callback = function(Text)
+        targetUsername = Text
+    end,
+})
+
+-- Fist Aimbot Toggle
+CombatTab:CreateToggle({
+    Name = "Fist Aimbot (Glue to Back + Auto Punch)",
+    CurrentValue = false,
+    Flag = "FistAimbot",
+    Callback = function(Value)
+        fistAimbotEnabled = Value
+        if Value and targetUsername ~= "" then
+            if not autoHitEnabled then
+                autoHitEnabled = true
+                spawn(function()
+                    while autoHitEnabled do
+                        equipAndPunch()
+                        task.wait(0.18)
+                    end
+                end)
+            end
+            spawn(function()
+                while fistAimbotEnabled do
+                    local targetPlayer = Players:FindFirstChild(targetUsername)
+                    if targetPlayer and targetPlayer.Character and targetPlayer.Character:FindFirstChild("HumanoidRootPart") then
+                        local myChar = LocalPlayer.Character
+                        if myChar and myChar:FindFirstChild("HumanoidRootPart") then
+                            local myHRP = myChar.HumanoidRootPart
+                            local targetHRP = targetPlayer.Character.HumanoidRootPart
+                            local behindCFrame = targetHRP.CFrame * CFrame.new(0, 0, 3)
+                            myHRP.CFrame = behindCFrame
+                            equipAndPunch()
+                        end
+                    end
+                    task.wait(0.01)
+                end
+            end)
+        else
+            fistAimbotEnabled = false
+        end
+    end,
+})
+
+CombatTab:CreateSection("Advanced Combat")
+
+-- REACTIVE AUTO WEAVE (detects fist-equipped players trying to hit you via proximity + velocity)
+CombatTab:CreateToggle({
+    Name = "Auto Weave (Reactive - Detects Incoming Punches)",
+    CurrentValue = false,
+    Flag = "AutoWeave",
+    Callback = function(Value)
+        autoWeaveEnabled = Value
+        if Value then
+            spawn(function()
+                while autoWeaveEnabled do
+                    local char = LocalPlayer.Character
+                    if char and char:FindFirstChild("HumanoidRootPart") then
+                        local hrp = char.HumanoidRootPart
+                        local currentTime = tick()
+                        
+                        -- Cooldown to prevent spam weaving
+                        if currentTime - lastWeaveTime < 0.3 then
+                            task.wait(0.03)
+                            continue
+                        end
+                        
+                        local closestThreat = nil
+                        local minDist = math.huge
+                        
+                        for _, player in ipairs(Players:GetPlayers()) do
+                            if player ~= LocalPlayer and player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+                                local otherHRP = player.Character.HumanoidRootPart
+                                local dist = (otherHRP.Position - hrp.Position).Magnitude
+                                local fist = getOtherFistTool(player)
+                                
+                                -- Only consider players with fist OUT and close enough
+                                if fist and fist.Parent == player.Character and dist < weaveDetectRange then
+                                    if dist < minDist then
+                                        minDist = dist
+                                        closestThreat = player
+                                    end
+                                end
+                            end
+                        end
+                        
+                        if closestThreat then
+                            local threatHRP = closestThreat.Character.HumanoidRootPart
+                            local dist = (threatHRP.Position - hrp.Position).Magnitude
+                            
+                            -- Extra check: is the enemy actually moving TOWARD you? (real "trying to hit")
+                            local toMe = (hrp.Position - threatHRP.Position).Unit
+                            local threatVel = threatHRP.AssemblyLinearVelocity
+                            if threatVel.Magnitude > 10 and threatVel:Dot(toMe) > 5 then
+                                -- WEAVE: quick perpendicular burst using game physics (same as real player strafe)
+                                local perp = toMe:Cross(Vector3.new(0,1,0)).Unit
+                                if math.random() > 0.5 then perp = -perp end
+                                hrp.AssemblyLinearVelocity = Vector3.new(
+                                    hrp.AssemblyLinearVelocity.X + perp.X * weavePower,
+                                    hrp.AssemblyLinearVelocity.Y,
+                                    hrp.AssemblyLinearVelocity.Z + perp.Z * weavePower
+                                )
+                                lastWeaveTime = tick()
+                            end
+                        end
+                    end
+                    task.wait(0.03) -- fast detection loop
+                end
+            end)
+        end
+    end,
+})
+
+-- Weave Detection Range
+CombatTab:CreateSlider({
+    Name = "Weave Detection Range",
+    Range = {5, 30},
+    Increment = 1,
+    CurrentValue = 15,
+    Flag = "WeaveDetectRange",
+    Callback = function(Value)
+        weaveDetectRange = Value
+    end,
+})
+
+-- Weave Power
+CombatTab:CreateSlider({
+    Name = "Weave Power",
+    Range = {10, 60},
+    Increment = 1,
+    CurrentValue = 30,
+    Flag = "WeavePower",
+    Callback = function(Value)
+        weavePower = Value
+    end,
+})
+
+-- Movement Tab (unchanged)
+MovementTab:CreateSection("Speed Controls")
+
+MovementTab:CreateToggle({
+    Name = "WalkSpeed Changer",
+    CurrentValue = false,
+    Flag = "WalkSpeed",
+    Callback = function(Value)
+        wsEnabled = Value
+        if Value then
+            if not wsConnection then
+                wsConnection = RunService.Heartbeat:Connect(function()
+                    if wsEnabled and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Humanoid") then
+                        LocalPlayer.Character.Humanoid.WalkSpeed = wsValue
+                    end
+                end)
+            end
+        else
+            if wsConnection then
+                wsConnection:Disconnect()
+                wsConnection = nil
+            end
+            if LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Humanoid") then
+                LocalPlayer.Character.Humanoid.WalkSpeed = 16
+            end
+        end
+    end,
+})
+
+MovementTab:CreateSlider({
+    Name = "WalkSpeed Value",
+    Range = {16, 200},
+    Increment = 1,
+    CurrentValue = 50,
+    Flag = "WSValue",
+    Callback = function(Value)
+        wsValue = Value
+    end,
+})
+
+MovementTab:CreateToggle({
+    Name = "JumpPower Changer",
+    CurrentValue = false,
+    Flag = "JumpPower",
+    Callback = function(Value)
+        jpEnabled = Value
+        if not Value then
+            if LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Humanoid") then
+                LocalPlayer.Character.Humanoid.JumpPower = 50
+            end
+        end
+    end,
+})
+
+MovementTab:CreateSlider({
+    Name = "JumpPower Value",
+    Range = {50, 300},
+    Increment = 1,
+    CurrentValue = 100,
+    Flag = "JPValue",
+    Callback = function(Value)
+        jpValue = Value
+        if jpEnabled and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Humanoid") then
+            LocalPlayer.Character.Humanoid.JumpPower = jpValue
+        end
+    end,
+})
+
+MovementTab:CreateSection("Movement Utilities")
+
+MovementTab:CreateToggle({
+    Name = "Noclip",
+    CurrentValue = false,
+    Flag = "Noclip",
+    Callback = function(Value)
+        noclipEnabled = Value
+        if Value then
+            noclipConnection = RunService.Stepped:Connect(function()
+                if LocalPlayer.Character then
+                    for _, part in ipairs(LocalPlayer.Character:GetDescendants()) do
+                        if part:IsA("BasePart") then
+                            part.CanCollide = false
+                        end
+                    end
+                end
+            end)
+        else
+            if noclipConnection then
+                noclipConnection:Disconnect()
+                noclipConnection = nil
+            end
+        end
+    end,
+})
+
+-- NEW: Visuals Tab (FOV Changer + note on resolution)
+VisualsTab:CreateSection("Camera & Display")
+
+-- FOV Changer (fully working)
+VisualsTab:CreateToggle({
+    Name = "FOV Changer",
+    CurrentValue = false,
+    Flag = "FOVChanger",
+    Callback = function(Value)
+        fovEnabled = Value
+        if Value then
+            if not fovConnection then
+                fovConnection = RunService.Heartbeat:Connect(function()
+                    local cam = workspace.CurrentCamera
+                    if cam then
+                        cam.FieldOfView = fovValue
+                    end
+                end)
+            end
+        else
+            if fovConnection then
+                fovConnection:Disconnect()
+                fovConnection = nil
+            end
+            local cam = workspace.CurrentCamera
+            if cam then
+                cam.FieldOfView = 70 -- reset to default
+            end
+        end
+    end,
+})
+
+VisualsTab:CreateSlider({
+    Name = "FOV Value (1-120)",
+    Range = {1, 120},
+    Increment = 1,
+    CurrentValue = 70,
+    Flag = "FOVValue",
+    Callback = function(Value)
+        fovValue = Value
+    end,
+})
+
+VisualsTab:CreateSection("Resolution")
+VisualsTab:CreateParagraph({
+    Title = "Resolution Changer",
+    Content = "Roblox does not allow scripts to change your actual screen/window resolution.\n\nUse Roblox client settings (Escape > Settings > Graphics) or your executor's built-in resolution tools if available."
+})
+
+-- Player cleanup
+Players.PlayerRemoving:Connect(function(player)
+    if highlights[player] then
+        highlights[player]:Destroy()
+        highlights[player] = nil
+    end
+end)
+
+Rayfield:Notify({
+    Title = "Jxstrap FIAS Loaded ✅",
+    Content = "HITBOX RANGE NOW 1-100 + FOV CHANGER ADDED! Reactive weave & everything else untouched. Resolution note in Visuals tab.",
+    Duration = 8
+})
